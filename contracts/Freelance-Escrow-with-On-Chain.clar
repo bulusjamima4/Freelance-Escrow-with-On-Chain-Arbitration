@@ -206,3 +206,66 @@
 (define-read-only (get-arbitrator (arbitrator principal))
     (map-get? arbitrators arbitrator)
 )
+
+
+(define-constant ERR-EXTENSION-EXISTS (err u106))
+
+(define-data-var extension-nonce uint u0)
+
+(define-map extension-requests uint {
+    escrow-id: uint,
+    milestone-id: uint,
+    requested-by: principal,
+    additional-blocks: uint,
+    reason: (string-ascii 150),
+    approved-by-client: bool,
+    approved-by-freelancer: bool,
+    status: (string-ascii 15),
+    requested-at: uint
+})
+
+(define-public (request-extension (escrow-id uint) (milestone-id uint) (additional-blocks uint) (reason (string-ascii 150)))
+    (let ((escrow (unwrap! (map-get? escrows escrow-id) ERR-NOT-FOUND))
+          (milestone (unwrap! (map-get? milestones {escrow-id: escrow-id, milestone-id: milestone-id}) ERR-NOT-FOUND))
+          (caller tx-sender)
+          (extension-id (+ (var-get extension-nonce) u1)))
+        (asserts! (or (is-eq caller (get client escrow)) (is-eq caller (get freelancer escrow))) ERR-NOT-AUTHORIZED)
+        (asserts! (> additional-blocks u0) ERR-INVALID-STATE)
+        (asserts! (not (get released milestone)) ERR-INVALID-STATE)
+        (map-set extension-requests extension-id {
+            escrow-id: escrow-id,
+            milestone-id: milestone-id,
+            requested-by: caller,
+            additional-blocks: additional-blocks,
+            reason: reason,
+            approved-by-client: (is-eq caller (get client escrow)),
+            approved-by-freelancer: (is-eq caller (get freelancer escrow)),
+            status: "pending",
+            requested-at: stacks-block-height
+        })
+        (var-set extension-nonce extension-id)
+        (ok extension-id)
+    )
+)
+
+(define-public (approve-extension (extension-id uint))
+    (let ((extension (unwrap! (map-get? extension-requests extension-id) ERR-NOT-FOUND))
+          (escrow (unwrap! (map-get? escrows (get escrow-id extension)) ERR-NOT-FOUND))
+          (caller tx-sender))
+        (asserts! (or (is-eq caller (get client escrow)) (is-eq caller (get freelancer escrow))) ERR-NOT-AUTHORIZED)
+        (asserts! (not (is-eq caller (get requested-by extension))) ERR-NOT-AUTHORIZED)
+        (asserts! (is-eq (get status extension) "pending") ERR-INVALID-STATE)
+        (let ((is-client (is-eq caller (get client escrow)))
+              (updated-extension (merge extension {
+                  approved-by-client: (or (get approved-by-client extension) is-client),
+                  approved-by-freelancer: (or (get approved-by-freelancer extension) (not is-client)),
+                  status: "approved"
+              })))
+            (ok (map-set extension-requests extension-id updated-extension))
+        )
+    )
+)
+
+(define-read-only (get-extension-request (extension-id uint))
+    (map-get? extension-requests extension-id)
+)
