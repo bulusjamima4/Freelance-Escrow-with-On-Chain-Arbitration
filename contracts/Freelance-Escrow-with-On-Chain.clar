@@ -5,6 +5,10 @@
 (define-constant ERR-INSUFFICIENT-FUNDS (err u104))
 (define-constant ERR-EXPIRED (err u105))
 
+
+(define-constant ERR-ALREADY-RATED (err u107))
+(define-constant ERR-INVALID-RATING (err u108))
+
 (define-data-var contract-owner principal tx-sender)
 (define-data-var escrow-nonce uint u0)
 
@@ -268,4 +272,61 @@
 
 (define-read-only (get-extension-request (extension-id uint))
     (map-get? extension-requests extension-id)
+)
+
+(define-map freelancer-ratings principal {
+    total-ratings: uint,
+    sum-of-ratings: uint,
+    completed-milestones: uint,
+    total-earned: uint
+})
+
+(define-map milestone-ratings {escrow-id: uint, milestone-id: uint} {
+    rating: uint,
+    review: (string-ascii 200),
+    rated-by: principal,
+    rated-at: uint
+})
+
+(define-public (rate-freelancer (escrow-id uint) (milestone-id uint) (rating uint) (review (string-ascii 200)))
+    (let ((escrow (unwrap! (map-get? escrows escrow-id) ERR-NOT-FOUND))
+          (milestone (unwrap! (map-get? milestones {escrow-id: escrow-id, milestone-id: milestone-id}) ERR-NOT-FOUND))
+          (caller tx-sender)
+          (freelancer (get freelancer escrow))
+          (existing-stats (default-to {total-ratings: u0, sum-of-ratings: u0, completed-milestones: u0, total-earned: u0}
+              (map-get? freelancer-ratings freelancer))))
+        (asserts! (is-eq caller (get client escrow)) ERR-NOT-AUTHORIZED)
+        (asserts! (get released milestone) ERR-INVALID-STATE)
+        (asserts! (and (>= rating u1) (<= rating u5)) ERR-INVALID-RATING)
+        (asserts! (is-none (map-get? milestone-ratings {escrow-id: escrow-id, milestone-id: milestone-id})) ERR-ALREADY-RATED)
+        (map-set milestone-ratings {escrow-id: escrow-id, milestone-id: milestone-id} {
+            rating: rating,
+            review: review,
+            rated-by: caller,
+            rated-at: stacks-block-height
+        })
+        (ok (map-set freelancer-ratings freelancer {
+            total-ratings: (+ (get total-ratings existing-stats) u1),
+            sum-of-ratings: (+ (get sum-of-ratings existing-stats) rating),
+            completed-milestones: (+ (get completed-milestones existing-stats) u1),
+            total-earned: (+ (get total-earned existing-stats) (get amount milestone))
+        }))
+    )
+)
+
+(define-read-only (get-freelancer-stats (freelancer principal))
+    (map-get? freelancer-ratings freelancer)
+)
+
+(define-read-only (get-freelancer-average-rating (freelancer principal))
+    (match (map-get? freelancer-ratings freelancer)
+        stats (if (> (get total-ratings stats) u0)
+            (ok (/ (* (get sum-of-ratings stats) u100) (get total-ratings stats)))
+            (ok u0))
+        (ok u0)
+    )
+)
+
+(define-read-only (get-milestone-rating (escrow-id uint) (milestone-id uint))
+    (map-get? milestone-ratings {escrow-id: escrow-id, milestone-id: milestone-id})
 )
